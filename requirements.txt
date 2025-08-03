@@ -1,0 +1,18 @@
+# Web Framework for our API
+fastapi
+uvicorn[standard]
+
+# Google Cloud & Vertex AI
+google-cloud-aiplatform
+
+# Vector Database client
+chromadb
+
+# For loading environment variables from .env file
+python-dotenv
+
+# For data ingestion and processing
+langchain
+langchain-google-vertexai
+pypdf # For reading PDFs
+beautifulsoup4 # For parsing HTML
