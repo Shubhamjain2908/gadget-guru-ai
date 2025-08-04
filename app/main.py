@@ -6,6 +6,8 @@ from typing import List
 import chromadb
 import vertexai
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from google.auth import default
 from langchain_google_vertexai import VertexAIEmbeddings
@@ -25,12 +27,15 @@ EMBEDDING_MODEL_NAME = "text-embedding-004"
 GENERATIVE_MODEL_NAME = "gemini-1.5-flash"
 # --- INITIALIZATION ---
 
+
 # Initialize FastAPI app
 app = FastAPI(
     title="Gadget Guru AI",
     description="An advanced RAG-powered chatbot for electronics.",
-    version="1.3.0",
+    version="2.0.0",
 )
+
+app.mount("/static", StaticFiles(directory="app/static"), name="static")
 
 # Initialize Vertex AI
 print("🚀 Initializing Vertex AI...")
@@ -261,6 +266,5 @@ async def chat_handler(request: ChatRequest):
         raise HTTPException(status_code=500, detail="An internal error occurred.")
 
 @app.get("/")
-def read_root():
-    return {"message": "Welcome to the Gadget Guru AI API. Go to /docs to see the API documentation."}
-
+async def read_root():
+    return FileResponse('app/static/index.html')

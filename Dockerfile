@@ -7,6 +7,9 @@ WORKDIR /app
 # Copy the requirements file into the container at /app
 COPY ./requirements.txt /app/requirements.txt
 
+# Copy the .env file into the container at /app
+COPY .env /app/.env
+
 # Install any needed packages specified in requirements.txt
 # Using --no-cache-dir makes the image smaller
 RUN pip install --no-cache-dir --upgrade -r /app/requirements.txt
