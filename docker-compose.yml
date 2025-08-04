@@ -1,8 +1,29 @@
 version: '3.8'
 
 services:
+  api:
+    build: .
+    container_name: gadget_guru_api
+    ports:
+      - "8001:80"
+    volumes:
+      - ./app:/app/app # Mount the app directory for live code reloading
+    environment:
+      - GCP_PROJECT_ID=${GCP_PROJECT_ID}
+      # This tells our app where to find the ChromaDB container
+      - CHROMA_HOST=chroma
+      # This passes your local gcloud credentials into the container
+      - GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_APPLICATION_CREDENTIALS}
+    depends_on:
+      - chroma
+    # This mounts your local gcloud config directory into the container
+    # so it can authenticate with Google Cloud
+    volumes:
+      - ~/.config/gcloud:/root/.config/gcloud
+
   chroma:
     image: chromadb/chroma
+    container_name: gadget_guru_chroma
     ports:
       - "8000:8000"
     volumes:
