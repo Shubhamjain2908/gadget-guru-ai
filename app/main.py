@@ -1,6 +1,6 @@
 import os
 import dotenv
-import re
+import json
 from typing import List
 
 import chromadb
@@ -68,7 +68,7 @@ except Exception as e:
 class ChatRequest(BaseModel):
     """Request model for the /chat endpoint."""
     query: str
-    top_k: int = 5 # Number of documents to retrieve
+    top_k: int = 15 # Number of documents to retrieve
 
 class ChatResponse(BaseModel):
     """Response model for the /chat endpoint."""
@@ -99,6 +99,51 @@ def generate_query_variations(original_query: str, model: GenerativeModel) -> Li
     except Exception as e:
         print(f"⚠️ Warning: Could not generate query variations. Using original query only. Error: {e}")
         return [original_query]
+
+
+def rerank_with_gemini(query: str, documents: List[str], model: GenerativeModel) -> List[str]:
+    """
+    Reranks a list of documents based on their relevance to a query using Gemini.
+    """
+    if not documents:
+        return []
+        
+    # Create a numbered list of documents
+    docs_with_indices = [f"Document {i}:\n{doc}" for i, doc in enumerate(documents)]
+    docs_str = "\n\n---\n\n".join(docs_with_indices)
+
+    prompt = f"""
+    You are a helpful AI assistant acting as a relevance filter.
+    I have a user's query and a list of retrieved documents. Your task is to identify the top 5 most relevant documents that directly help answer the user's query.
+
+    USER'S QUERY:
+    "{query}"
+
+    RETRIEVED DOCUMENTS:
+    {docs_str}
+
+    Based on the query, which of these documents are the most relevant?
+    Return a JSON object with a single key "relevant_indices" containing a list of the integer indices of the top 5 most relevant documents.
+    Example:
+    {{
+      "relevant_indices": [0, 3, 5, 8, 12]
+    }}
+    """
+    try:
+        response = model.generate_content([Part.from_text(prompt)])
+        # Extract the JSON part from the response
+        json_str = response.text.strip().split('```json\n')[-1].split('```')[0]
+        result = json.loads(json_str)
+        relevant_indices = result.get("relevant_indices", [])
+        
+        # Return the actual documents based on the identified indices
+        reranked_docs = [documents[i] for i in relevant_indices if i < len(documents)]
+        return reranked_docs
+    except (json.JSONDecodeError, KeyError, Exception) as e:
+        print(f"⚠️ Warning: Could not parse reranking response. Returning original top 5 documents. Error: {e}")
+        # Fallback to simple truncation if reranking fails
+        return documents[:5]
+
 
 # --- API ENDPOINTS ---
 
@@ -137,8 +182,13 @@ async def chat_handler(request: ChatRequest):
         unique_docs = list(all_retrieved_docs.keys())
         print(f"   Found {len(unique_docs)} unique documents after fusion.")
 
-        # 4. Construct the prompt for the generative model
-        context_str = "\n---\n".join(unique_docs)
+        # 4. Rerank the results for relevance
+        print("4. Reranking retrieved documents with Gemini...")
+        reranked_content = rerank_with_gemini(request.query, unique_docs, generative_model)
+        print(f"   Reranked to top {len(reranked_content)} documents.")
+
+        # 5. Construct the prompt for the generative model
+        context_str = "\n---\n".join(reranked_content)
         prompt = f"""
         You are the "Gadget Guru", a helpful AI assistant for an electronics store.
         Your knowledge is based on the provided context.
@@ -154,8 +204,8 @@ async def chat_handler(request: ChatRequest):
         ANSWER:
         """
         
-        # 5. Generate the final answer using Gemini
-        print("5. Generating final answer with Gemini...")
+        # 6. Generate the final answer using Gemini
+        print("6. Generating final answer with Gemini...")
         response = generative_model.generate_content([Part.from_text(prompt)])
 
         final_answer = response.text
