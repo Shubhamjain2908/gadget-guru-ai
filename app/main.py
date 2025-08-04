@@ -1,5 +1,7 @@
 import os
 import dotenv
+import re
+from typing import List
 
 import chromadb
 import vertexai
@@ -66,12 +68,37 @@ except Exception as e:
 class ChatRequest(BaseModel):
     """Request model for the /chat endpoint."""
     query: str
-    top_k: int = 3 # Number of documents to retrieve
+    top_k: int = 5 # Number of documents to retrieve
 
 class ChatResponse(BaseModel):
     """Response model for the /chat endpoint."""
     answer: str
     context: list[str]
+
+# --- ADVANCED RAG FUNCTIONS ---
+
+def generate_query_variations(original_query: str, model: GenerativeModel) -> List[str]:
+    """
+    Uses an LLM to generate multiple variations of the user's query.
+    """
+    prompt = f"""
+    You are an AI assistant specializing in query optimization for vector databases.
+    Your task is to generate 3 different versions of a user's question to improve the recall of a semantic search system.
+    The goal is to rephrase the query to capture different aspects or phrasings of the user's intent.
+    Provide only a list of the generated questions, separated by newlines. Do not include a preamble or numbering.
+
+    Original Question: {original_query}
+    """
+    try:
+        response = model.generate_content([Part.from_text(prompt)])
+        # Clean up the response: split by newline and strip whitespace/empty lines
+        variations = [line.strip() for line in response.text.split('\n') if line.strip()]
+        # Add the original query to the list as well
+        variations.insert(0, original_query)
+        return list(set(variations)) # Use set to ensure uniqueness
+    except Exception as e:
+        print(f"⚠️ Warning: Could not generate query variations. Using original query only. Error: {e}")
+        return [original_query]
 
 # --- API ENDPOINTS ---
 
@@ -84,22 +111,34 @@ async def chat_handler(request: ChatRequest):
     print(f"\nReceived query: '{request.query}'")
 
     try:
-        # 1. Embed the user's query
-        print(f"1. Embedding query with {EMBEDDING_MODEL_NAME}...")
-        query_embedding = embedding_model.embed_query(request.query)
+        # 1. Generate multiple query variations
+        print("1. Generating query variations...")
+        queries = generate_query_variations(request.query, generative_model)
+        print(f"   Generated {len(queries)} queries: {queries}")
 
-        # 2. Query ChromaDB for relevant documents
-        print(f"2. Querying ChromaDB for {request.top_k} relevant documents...")
-        results = collection.query(
-            query_embeddings=[query_embedding],
-            n_results=request.top_k
-        )
+        # 2. Embed all query variations
+        print(f"2. Embedding queries with {EMBEDDING_MODEL_NAME}...")
+        query_embeddings = embedding_model.embed_documents(queries)
+        print(f"   Generated {len(query_embeddings)} embeddings.")
+
+        # 3. Query ChromaDB for relevant documents
+        print(f"3. Querying ChromaDB for {request.top_k} relevant documents...")
+        all_retrieved_docs = {} # Use a dict to de-duplicate documents by their content
+        for i, embedding in enumerate(query_embeddings):
+            results = collection.query(
+                query_embeddings=[embedding],
+                n_results=request.top_k
+            )
+            print(f"   Results for query '{queries[i]}': {len(results['documents'][0])} docs")
+            for doc_content in results['documents'][0]:
+                if doc_content not in all_retrieved_docs:
+                    all_retrieved_docs[doc_content] = True
         
-        retrieved_docs = results['documents'][0]
-        print(f"   Found {len(retrieved_docs)} documents.")
+        unique_docs = list(all_retrieved_docs.keys())
+        print(f"   Found {len(unique_docs)} unique documents after fusion.")
 
-        # 3. Construct the prompt for the generative model
-        context_str = "\n---\n".join(retrieved_docs)
+        # 4. Construct the prompt for the generative model
+        context_str = "\n---\n".join(unique_docs)
         prompt = f"""
         You are the "Gadget Guru", a helpful AI assistant for an electronics store.
         Your knowledge is based on the provided context.
@@ -115,14 +154,14 @@ async def chat_handler(request: ChatRequest):
         ANSWER:
         """
         
-        # 4. Generate the final answer using Gemini
-        print("4. Generating final answer with Gemini...")
+        # 5. Generate the final answer using Gemini
+        print("5. Generating final answer with Gemini...")
         response = generative_model.generate_content([Part.from_text(prompt)])
 
         final_answer = response.text
         print(f"   Generated Answer: {final_answer[:100]}...")
 
-        return ChatResponse(answer=final_answer, context=retrieved_docs)
+        return ChatResponse(answer=final_answer, context=unique_docs)
 
     except Exception as e:
         print(f"❌ An error occurred: {e}")
