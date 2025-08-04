@@ -29,7 +29,7 @@ GENERATIVE_MODEL_NAME = "gemini-1.5-flash"
 app = FastAPI(
     title="Gadget Guru AI",
     description="An advanced RAG-powered chatbot for electronics.",
-    version="1.0.0",
+    version="1.3.0",
 )
 
 # Initialize Vertex AI
@@ -76,6 +76,31 @@ class ChatResponse(BaseModel):
     context: list[str]
 
 # --- ADVANCED RAG FUNCTIONS ---
+
+def route_query(query: str, model: GenerativeModel) -> str:
+    """
+    Classifies the user's query to decide the handling path.
+    """
+    prompt = f"""
+    You are an intelligent routing agent. Classify the user's query into one of the following categories:
+    1. "product_inquiry": The user is asking a question about a product's features, specifications, usage, or troubleshooting.
+    2. "general_conversation": The user is making a greeting, asking about you, or having a casual conversation.
+    3. "unsupported_request": The user is asking a question that is off-topic, like about the weather, news, or other subjects not related to electronics.
+
+    Return only the category name as a single string.
+
+    User Query: "{query}"
+    Category:
+    """
+    try:
+        response = model.generate_content([Part.from_text(prompt)])
+        route = response.text.strip()
+        if route not in ["product_inquiry", "general_conversation", "unsupported_request"]:
+            return "product_inquiry" # Default to product inquiry if classification fails
+        return route
+    except Exception as e:
+        print(f"⚠️ Warning: Query routing failed. Defaulting to 'product_inquiry'. Error: {e}")
+        return "product_inquiry"
 
 def generate_query_variations(original_query: str, model: GenerativeModel) -> List[str]:
     """
@@ -156,18 +181,36 @@ async def chat_handler(request: ChatRequest):
     print(f"\nReceived query: '{request.query}'")
 
     try:
-        # 1. Generate multiple query variations
-        print("1. Generating query variations...")
+        # 1. Route the query to determine handling path
+        print("1. Routing query...")
+        intent = route_query(request.query, generative_model)
+        print(f"   Detected intent: {intent}")
+
+        if intent == "general_conversation":
+            print("   Handling as general conversation...")
+            response = generative_model.generate_content(f"You are a helpful and friendly AI assistant. Respond to the user's message: {request.query}")
+            return ChatResponse(answer=response.text, context=[])
+
+        if intent == "unsupported_request":
+            print("   Handling as unsupported request...")
+            answer = "I'm sorry, but I'm the Gadget Guru, specialized in electronics. I can't help with topics like weather or news. How can I assist you with a product today?"
+            return ChatResponse(answer=answer, context=[])
+
+        # --- If intent is "product_inquiry", proceed with the full RAG pipeline ---
+        print("   Handling as product inquiry. Starting RAG pipeline...")
+
+        # 2. Generate multiple query variations
+        print("2. Generating query variations...")
         queries = generate_query_variations(request.query, generative_model)
         print(f"   Generated {len(queries)} queries: {queries}")
 
-        # 2. Embed all query variations
-        print(f"2. Embedding queries with {EMBEDDING_MODEL_NAME}...")
+        # 3. Embed all query variations
+        print(f"3. Embedding queries with {EMBEDDING_MODEL_NAME}...")
         query_embeddings = embedding_model.embed_documents(queries)
         print(f"   Generated {len(query_embeddings)} embeddings.")
 
-        # 3. Query ChromaDB for relevant documents
-        print(f"3. Querying ChromaDB for {request.top_k} relevant documents...")
+        # 4. Query ChromaDB for relevant documents
+        print(f"4. Querying ChromaDB for {request.top_k} relevant documents...")
         all_retrieved_docs = {} # Use a dict to de-duplicate documents by their content
         for i, embedding in enumerate(query_embeddings):
             results = collection.query(
@@ -182,12 +225,12 @@ async def chat_handler(request: ChatRequest):
         unique_docs = list(all_retrieved_docs.keys())
         print(f"   Found {len(unique_docs)} unique documents after fusion.")
 
-        # 4. Rerank the results for relevance
-        print("4. Reranking retrieved documents with Gemini...")
+        # 5. Rerank the results for relevance
+        print("5. Reranking retrieved documents with Gemini...")
         reranked_content = rerank_with_gemini(request.query, unique_docs, generative_model)
         print(f"   Reranked to top {len(reranked_content)} documents.")
 
-        # 5. Construct the prompt for the generative model
+        # 6. Construct the prompt for the generative model
         context_str = "\n---\n".join(reranked_content)
         prompt = f"""
         You are the "Gadget Guru", a helpful AI assistant for an electronics store.
@@ -204,8 +247,8 @@ async def chat_handler(request: ChatRequest):
         ANSWER:
         """
         
-        # 6. Generate the final answer using Gemini
-        print("6. Generating final answer with Gemini...")
+        # 7. Generate the final answer using Gemini
+        print("7. Generating final answer with Gemini...")
         response = generative_model.generate_content([Part.from_text(prompt)])
 
         final_answer = response.text
